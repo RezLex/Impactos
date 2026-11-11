@@ -63,7 +63,7 @@ const _addTime = s => {
 import { currency, fmtDate, r2 } from '../utils/formatters.js';
 import { toast, confirmDelete, openModal, closeModal } from '../utils/ui.js';
 import { calcularMes, toISODate, anteriorNomina, gastoFijoDisponible } from '../utils/ciclo.js';
-import { getGastosFijosPendientes, getContadoMes, getPlazosMes, calcularCicloParaMes } from '../utils/impacto-calc.js';
+import { getGastosFijosPendientes, getContadoMes, getPlazosMes, getPagosDiferidosMes, calcularCicloParaMes } from '../utils/impacto-calc.js';
 import { limitarDisponible } from '../utils/saldo.js';
 import { tarjetasSeleccionables, numerosSeleccionables, numeroPorDefecto } from '../utils/tarjetas.js';
 import { calcularDistribucion } from '../utils/bonificaciones.js';
@@ -1510,19 +1510,46 @@ async function renderView(container, initialTab = 'todas', query = null) {
     // cada mes en que le toca una mensualidad (y su importe es la mensualidad);
     // en "Fecha Compra" solo en el mes en que se compró, con su total.
 
-    const _plazoEnMes = (m, tipo, mes) => {
-      if (tipo === 'compra') return (m.fechaCompra || '').slice(0, 7) === mes;
+    /**
+     * Partes de una compra a plazos que tienen cuota en `mes` (por fecha de pago):
+     * `propia` si la compra (o, en una diferida, su saldo aún sin registrar) tiene
+     * cuota ahí, y `pagos`, los pagos diferidos con cuota ahí. Cada pago de una
+     * diferida lleva su propio plan desde su fecha (mismo criterio que Impacto), así
+     * que una diferida ya registrada por completo solo aparece por sus pagos.
+     */
+    const _partesPlazoEnMes = (m, mes) => {
       const tc = cardMap[m.tarjetaId];
-      if (!tc?.ciclo) return false;
+      if (!tc?.ciclo) return { propia: false, pagos: [] };
       // getPlazosMes descarta las liquidadas; aquí se quieren también en los
       // meses anteriores a su liquidación, para que el historial cuadre.
-      if (m.liquidado && (!m.fechaLiquidacion || m.fechaLiquidacion.slice(0, 7) < mes)) return false;
-      return getPlazosMes([{ ...m, liquidado: false }], m.tarjetaId, tc.ciclo, mes, festivosMX).length > 0;
+      if (m.liquidado && (!m.fechaLiquidacion || m.fechaLiquidacion.slice(0, 7) < mes)) return { propia: false, pagos: [] };
+      const propia = getPlazosMes([{ ...m, liquidado: false }], m.tarjetaId, tc.ciclo, mes, festivosMX).length > 0;
+      const pagos = m.diferido
+        ? getPagosDiferidosMes(pagosMap[m.id] || [], m.tarjetaId, tc.ciclo, mes, festivosMX, { [m.id]: m })
+        : [];
+      return { propia, pagos };
     };
 
-    const _mensualidadPlazo = m => !m.diferido
-      ? Number(m.mensualidad) || 0
-      : (pagosMap[m.id] || []).reduce((s, p) => s + (Number(p.mensualidad ?? m.mensualidad ?? p.monto) || 0), 0);
+    const _plazoEnMes = (m, tipo, mes) => {
+      if (tipo === 'compra') return (m.fechaCompra || '').slice(0, 7) === mes;
+      const { propia, pagos } = _partesPlazoEnMes(m, mes);
+      return propia || pagos.length > 0;
+    };
+
+    const _mensPago = (p, m) => Number(p.mensualidad ?? m.mensualidad ?? p.monto) || 0;
+
+    /**
+     * Mensualidad de una compra a plazos. Con `mes`, solo lo que se cobra ese mes:
+     * en una diferida, las cuotas de los pagos que caen ahí más la parte del saldo
+     * sin registrar (como en Impacto). Sin `mes`, la de todos sus pagos.
+     */
+    const _mensualidadPlazo = (m, mes = null) => {
+      if (!m.diferido) return Number(m.mensualidad) || 0;
+      if (!mes) return (pagosMap[m.id] || []).reduce((s, p) => s + _mensPago(p, m), 0);
+      const { propia, pagos } = _partesPlazoEnMes(m, mes);
+      const pendiente = propia ? (Number(m.total) || 0) / Math.max(1, Number(m.mesesTotal) || 1) : 0;
+      return Math.round((pagos.reduce((s, p) => s + _mensPago(p, m), 0) + pendiente) * 100) / 100;
+    };
 
     /**
      * Fecha (ISO) en que se paga un cargo hecho en `fechaISO`: la nómina anterior
@@ -1584,7 +1611,7 @@ async function renderView(container, initialTab = 'todas', query = null) {
           return {
             tipo: 'plazos', item: m, desc: m.compra, tarjetaId: m.tarjetaId, fecha: m.fechaCompra,
             // Toggle en Pago → mensualidad; en Compra → total de la compra (con o sin mes).
-            total: tipo === 'pago' ? _mensualidadPlazo(m) : Number(m.diferido ? (m.totalDiferido || m.total) : m.total) || 0,
+            total: tipo === 'pago' ? _mensualidadPlazo(m, porMesPago ? mes : null) : Number(m.diferido ? (m.totalDiferido || m.total) : m.total) || 0,
             montoEsTotal: tipo !== 'pago',
             totalNota: tipo === 'pago' ? 'Mensualidad' : 'Total de la compra',
             pagoHtml: ciclo ? _pagoCellDePeriodo(ciclo) : _pagoCell(tc, m.fechaEfectiva || m.fechaCompra),
