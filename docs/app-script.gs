@@ -118,6 +118,9 @@ const DICCIONARIO = [
   // PayPal
   ['STEAMPOWERED',           'Steam'],
   ['UBR PAGOS',              'Uber'],
+  // Desde dic/2026 PayPal muestra la razón social nueva de Uber
+  // ("UBR Flex México S.A...."); se deja también la vieja por si la alternan.
+  ['UBR FLEX',               'Uber'],
   ['GOOGLE',                 'Google'],
   ['GAMIVO',                 'Gamivo']
 ];
@@ -317,11 +320,12 @@ function parsePaypal(cuerpo) {
   );
   if (!pago) return null;
 
-  const d = describir(pago[2]);
+  const total = normalizarMonto(pago[1]);
+  const d = describir(pago[2], total);
 
   return {
     tarjeta: tarjetaPaypal(cuerpo),
-    total:   normalizarMonto(pago[1]),
+    total:   total,
     fecha:   '',   // se toma de la fecha del correo
     hora:    '',
     desc:    d.desc,
@@ -338,14 +342,15 @@ function parsePaypalAutorizacion(cuerpo, msg) {
   // mismo truco que parseMercadoPago. El cuerpo lo trae también, pero pegado a
   // la moneda y a veces partido en varias líneas.
   const comercio = msg.getSubject().replace(/^\s*Autoriz[óo] un pago para\s*/i, '');
+  const total = normalizarMonto(monto[1]);
 
-  const d = describir(comercio);
+  const d = describir(comercio, total);
 
   return {
     tarjeta: tarjetaPaypal(cuerpo),
     // La fecha viene como texto ("8 ago 2026") en vez de DD/MM/YYYY: sale más
     // barato dejarla vacía y que procesarCompras use la fecha del correo.
-    total:   normalizarMonto(monto[1]),
+    total:   total,
     fecha:   '',
     hora:    '',
     desc:    d.desc,
@@ -544,13 +549,16 @@ function normalizarMonto(s) {
 
 // ---------- Diccionario ----------
 
-function describir(comercio) {
+function describir(comercio, monto = null) {
   const limpio = String(comercio).replace(/\s+/g, ' ').replace(/[.,]+$/, '').trim();
   const clave  = limpio.toUpperCase();
 
   for (var i = 0; i < DICCIONARIO.length; i++) {
     if (clave.indexOf(DICCIONARIO[i][0]) !== -1) {
-      return { desc: DICCIONARIO[i][1], match: true };
+      let desc = DICCIONARIO[i][1];
+      // $50 o menos en un viaje de Uber suele ser la propina, no el viaje.
+      if (desc === 'Uber' && monto != null && Number(monto) <= 50) desc = 'Uber Propina';
+      return { desc, match: true };
     }
   }
   // Sin match: manda el comercio crudo, lo corriges en la web

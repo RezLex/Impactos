@@ -63,6 +63,24 @@ test('paypal-auth · comercio resuelto por el diccionario', () => {
     { tarjeta: '2167', total: '195.70', fecha: '', hora: '', desc: 'Uber', match: true });
 });
 
+test('paypal-auth · Uber con su razón social nueva ("UBR Flex México")', () => {
+  igual(ctx.parsePaypalAutorizacion(CUERPO_AUTH, msg('Autorizó un pago para UBR Flex México S.A....')),
+    { tarjeta: '2167', total: '195.70', fecha: '', hora: '', desc: 'Uber', match: true });
+});
+
+test('paypal-auth · Uber de $50 o menos se marca como propina', () => {
+  const cuerpo = CUERPO_AUTH.replace(/195\.70/g, '50.00');
+  assert.equal(
+    ctx.parsePaypalAutorizacion(cuerpo, msg('Autorizó un pago para UBR PAGOS MEXICO')).desc,
+    'Uber Propina');
+});
+
+test('paypal-auth · Uber de más de $50 se queda en Uber', () => {
+  assert.equal(
+    ctx.parsePaypalAutorizacion(CUERPO_AUTH, msg('Autorizó un pago para UBR PAGOS MEXICO')).desc,
+    'Uber');
+});
+
 test('paypal-auth · sin match manda el comercio crudo', () => {
   igual(ctx.parsePaypalAutorizacion(
     'Ha autorizado un pago de $1,250.00 MXN a TIENDA RARA SA DE CV\n',
@@ -102,9 +120,24 @@ test('santander · plantilla nueva (remitente "operaciones"), con el "$" duplica
     { tarjeta: '4902', total: '165.00', fecha: '2026-12-11', hora: '08:09', desc: 'REST BARBACOS', match: false });
 });
 
-test('paypal · recibo', () => {
+test('paypal · recibo de $20 (propina): se marca Uber Propina', () => {
   igual(ctx.parsePaypal('Ha pagado $20.00 MXN a UBR PAGOS MEXICO\nPagó a X con  Visa-2167  $20.00 MXN\n'),
-    { tarjeta: '2167', total: '20.00', fecha: '', hora: '', desc: 'Uber', match: true });
+    { tarjeta: '2167', total: '20.00', fecha: '', hora: '', desc: 'Uber Propina', match: true });
+});
+
+test('paypal · recibo de Uber con su razón social nueva, y basura de tabla markdown detrás', () => {
+  igual(ctx.parsePaypal('Ha pagado $20.00 MXN a UBR Flex México S.A.... |\nPagó a X con  Visa-2167  $20.00 MXN\n'),
+    { tarjeta: '2167', total: '20.00', fecha: '', hora: '', desc: 'Uber Propina', match: true });
+});
+
+test('paypal · recibo de más de $50: se queda en Uber (no es propina)', () => {
+  igual(ctx.parsePaypal('Ha pagado $156.90 MXN a UBR PAGOS MEXICO\nPagó a X con  Visa-2167  $156.90 MXN\n'),
+    { tarjeta: '2167', total: '156.90', fecha: '', hora: '', desc: 'Uber', match: true });
+});
+
+test('paypal · recibo de exactamente $50: cuenta como propina (el límite incluye el borde)', () => {
+  igual(ctx.parsePaypal('Ha pagado $50.00 MXN a UBR PAGOS MEXICO\nPagó a X con  Visa-2167  $50.00 MXN\n'),
+    { tarjeta: '2167', total: '50.00', fecha: '', hora: '', desc: 'Uber Propina', match: true });
 });
 
 test('mercadopago · a plazos, con formato europeo de monto', () => {
