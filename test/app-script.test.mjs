@@ -90,6 +90,18 @@ test('santander', () => {
     { tarjeta: '1234', total: '1499.00', fecha: '2026-08-05', hora: '14:32', desc: 'Amazon', match: true });
 });
 
+test('santander · plantilla nueva (remitente "operaciones"), con el "$" duplicado', () => {
+  igual(ctx.parseSantander(
+    'Te informamos que se ha realizado\n' +
+    'una compra en el comercio REST BARBACOS\n' +
+    'con tu tarjeta de TDC\n' +
+    'terminación **4902, por\n' +
+    'un monto de $$165.00 MXN.\n' +
+    '\n' +
+    'El 11/12/2026 a las 08:09:15 hrs.'),
+    { tarjeta: '4902', total: '165.00', fecha: '2026-12-11', hora: '08:09', desc: 'REST BARBACOS', match: false });
+});
+
 test('paypal · recibo', () => {
   igual(ctx.parsePaypal('Ha pagado $20.00 MXN a UBR PAGOS MEXICO\nPagó a X con  Visa-2167  $20.00 MXN\n'),
     { tarjeta: '2167', total: '20.00', fecha: '', hora: '', desc: 'Uber', match: true });

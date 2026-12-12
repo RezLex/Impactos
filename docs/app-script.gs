@@ -125,7 +125,11 @@ const DICCIONARIO = [
 const FUENTES = [
   {
     nombre: 'santander',
-    query: 'from:santander@envio.santander.com.mx subject:"Pago/Compra con Tarjeta Santander"',
+    // Desde dic/2026 Santander manda el mismo aviso desde dos remitentes
+    // (migración de plantilla en curso, no se sabe si el viejo desaparece):
+    // 'envio' es el formato de siempre, 'operaciones' el nuevo rediseño.
+    query: 'from:(santander@envio.santander.com.mx OR notificacion@operaciones.santander.com.mx) ' +
+           'subject:"Pago/Compra con Tarjeta Santander"',
     parse: parseSantander
   },
   {
@@ -284,7 +288,10 @@ function parseSantander(cuerpo) {
   if (!/se ha realizado\s+una compra/.test(cuerpo)) return null;
 
   const comercio = cuerpo.match(/comercio\s+([\s\S]+?)\s+con tu tarjeta/);
-  const monto    = cuerpo.match(/monto de\s*\$\s*([\d.,]+)/);
+  // \$+ y no \$: la plantilla nueva (remitente 'operaciones', ver FUENTES) trae
+  // el signo de pesos duplicado — "un monto de $$165.00 MXN" — por un bug de
+  // Santander, no un typo de acá.
+  const monto    = cuerpo.match(/monto de\s*\$+\s*([\d.,]+)/);
   const tarjeta  = cuerpo.match(/terminación\s+\*+\s*(\d{4})/);
   const fh       = cuerpo.match(/El\s+(\d{2})\/(\d{2})\/(\d{4})\s+a las\s+(\d{2}:\d{2})/);
 
