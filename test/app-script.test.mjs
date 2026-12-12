@@ -63,6 +63,11 @@ test('paypal-auth · comercio resuelto por el diccionario', () => {
     { tarjeta: '2167', total: '195.70', fecha: '', hora: '', desc: 'Uber', match: true });
 });
 
+test('paypal-auth · Uber con su razón social nueva ("UBR Flex México")', () => {
+  igual(ctx.parsePaypalAutorizacion(CUERPO_AUTH, msg('Autorizó un pago para UBR Flex México S.A....')),
+    { tarjeta: '2167', total: '195.70', fecha: '', hora: '', desc: 'Uber', match: true });
+});
+
 test('paypal-auth · sin match manda el comercio crudo', () => {
   igual(ctx.parsePaypalAutorizacion(
     'Ha autorizado un pago de $1,250.00 MXN a TIENDA RARA SA DE CV\n',
@@ -104,6 +109,11 @@ test('santander · plantilla nueva (remitente "operaciones"), con el "$" duplica
 
 test('paypal · recibo', () => {
   igual(ctx.parsePaypal('Ha pagado $20.00 MXN a UBR PAGOS MEXICO\nPagó a X con  Visa-2167  $20.00 MXN\n'),
+    { tarjeta: '2167', total: '20.00', fecha: '', hora: '', desc: 'Uber', match: true });
+});
+
+test('paypal · recibo de Uber con su razón social nueva, y basura de tabla markdown detrás', () => {
+  igual(ctx.parsePaypal('Ha pagado $20.00 MXN a UBR Flex México S.A.... |\nPagó a X con  Visa-2167  $20.00 MXN\n'),
     { tarjeta: '2167', total: '20.00', fecha: '', hora: '', desc: 'Uber', match: true });
 });
 

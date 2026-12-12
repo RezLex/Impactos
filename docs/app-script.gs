@@ -118,6 +118,9 @@ const DICCIONARIO = [
   // PayPal
   ['STEAMPOWERED',           'Steam'],
   ['UBR PAGOS',              'Uber'],
+  // Desde dic/2026 PayPal muestra la razón social nueva de Uber
+  // ("UBR Flex México S.A...."); se deja también la vieja por si la alternan.
+  ['UBR FLEX',               'Uber'],
   ['GOOGLE',                 'Google'],
   ['GAMIVO',                 'Gamivo']
 ];
