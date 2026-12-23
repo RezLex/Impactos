@@ -692,7 +692,7 @@ function _showModalPresupuesto(impacto, totales, isCerrado, ctx) {
   });
 }
 
-export function showModalEditCampoTarjeta(t, idx, campo, impacto, onSaved, saldoVivoMap = null, isCerrado = false, gastosDebitoLive = []) {
+export async function showModalEditCampoTarjeta(t, idx, campo, impacto, onSaved, saldoVivoMap = null, isCerrado = false, gastosDebitoLive = []) {
   const saldoRef = saldoVivoMap?.[t.tarjetaId] ?? t.saldoDisponible;
   const defs = {
     fechaCorte:  { label: 'Fecha de corte',       ref: t.fechaCorte,      conf: t.fechaCorteConf,   confKey: 'fechaCorteConf',  type: 'date'   },
@@ -705,24 +705,46 @@ export function showModalEditCampoTarjeta(t, idx, campo, impacto, onSaved, saldo
   const val = d.conf ?? d.ref ?? '';
   const refLabel = d.type === 'number' ? currency(d.ref ?? 0) : (d.ref ? fmtDate(d.ref) : '—');
 
+  // Este modal también se abre desde el Dashboard: la sección carga sus propios datos.
+  let sinCobro = null;
+  if (campo === 'montoAPagar' && impacto.estado === 'activo' && !t.pagado) {
+    const [tarjetas, contado, msi, gastos, festivosMX, pagosDiferidos, creditosTarjeta] = await Promise.all([
+      getAll('tarjetas'), getAll('contado'), getAll('msi'), getAll('gastos', recentWhere('mes')),
+      getAll('festivosMX'), getAll('pagosDiferidos'), getAll('creditosTarjeta'),
+    ]);
+    sinCobro = _seccionSinCobro(t, impacto.mes,
+      { tarjetas, contado, msi, gastos, festivosMX, pagosDiferidos, creditosTarjeta });
+  }
+
   openModal({
     title: d.label,
     body: `
-      <p class="text-muted mb-2" style="font-size:0.82rem">Referencia calculada: <strong>${refLabel}</strong></p>
+      <p class="text-muted mb-2" style="font-size:0.82rem">Referencia calculada: <strong id="campo-ref">${refLabel}</strong></p>
       <div class="${d.type === 'number' ? 'input-group' : ''}">
         ${d.type === 'number' ? '<span class="input-group-text">$</span>' : ''}
         <input type="${d.type}" class="form-control" id="campo-input"
                value="${val}" ${d.type === 'number' ? 'min="0" step="0.01"' : ''}>
-      </div>`,
+      </div>
+      ${sinCobro?.html || ''}`,
     footer: `
       <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancelar</button>
       ${d.conf != null ? `<button type="button" class="btn btn-outline-secondary btn-sm" id="btn-usar-ref">Usar referencia</button>` : ''}
       <button type="button" class="btn btn-primary btn-sm" id="btn-save-campo">Confirmar</button>`,
   });
 
+  // La referencia sigue a lo marcado; el monto solo si no se había escrito otro.
+  let refPrevia = String(val);
+  sinCobro?.alCambiar(sim => {
+    const input = document.getElementById('campo-input');
+    document.getElementById('campo-ref').textContent = currency(sim.estimadoTotal ?? 0);
+    if (input.value === refPrevia) input.value = refPrevia = String(sim.estimadoTotal ?? 0);
+  });
+
   const _save = async (newVal) => {
+    const sim = sinCobro?.simular();
+    if (sim) await sinCobro.guardar(sim);
     const updated = [...impacto.tarjetas];
-    updated[idx] = { ...t, [d.confKey]: newVal };
+    updated[idx] = { ...(sim?.tarjeta || t), [d.confKey]: newVal };
     const data = { tarjetas: updated };
     if (isCerrado) data.totales = _recalcTotalesCerrado(updated, gastosDebitoLive, impacto.presupuesto, impacto.nominaRef, impacto.totales);
     await upsert('impacto', impacto.mes, data);
@@ -737,36 +759,41 @@ export function showModalEditCampoTarjeta(t, idx, campo, impacto, onSaved, saldo
   document.getElementById('btn-usar-ref')?.addEventListener('click', () => _save(null));
 }
 
-function _showModalPagar(t, idx, impacto, ctx) {
-  const tarjeta = ctx.cardMap[t.tarjetaId];
-  // Mensualidades directas de este mes: las que se pueden marcar como no cobradas.
+/**
+ * Sección "¿El banco no cobró alguna mensualidad?" de los modales de monto a
+ * pagar y de registro de pago. Las elecciones se leen del modal abierto.
+ * @returns {{html:string, simular:Function, alCambiar:Function, guardar:Function}}
+ *   `simular()` da la tarjeta del impacto con los estimados ya ajustados y lo
+ *   que `guardar()` persiste.
+ */
+function _seccionSinCobro(t, mes, datos) {
+  const tarjeta = datos.tarjetas.find(tc => tc.id === t.tarjetaId);
+  // Solo las mensualidades directas del mes; las diferidas van por sus pagos.
   const plazos = tarjeta?.ciclo
-    ? getPlazosMes(ctx.msi, t.tarjetaId, tarjeta.ciclo, impacto.mes, ctx.festivosMX).filter(m => !m.diferido)
+    ? getPlazosMes(datos.msi, t.tarjetaId, tarjeta.ciclo, mes, datos.festivosMX).filter(m => !m.diferido)
     : [];
-  const elecciones = () => Object.fromEntries(
-    [...document.querySelectorAll('.sel-cobro')].filter(s => s.value).map(s => [s.dataset.id, s.value]));
-  const simular = sel => {
-    const r = aplicarSinCobro(ctx.msi, ctx.creditosTarjeta, sel, tarjeta?.ciclo, impacto.mes, ctx.festivosMX);
+  const conSaldoAFavor = new Set(datos.creditosTarjeta.map(c => c.compraId));
+
+  const simular = () => {
+    const sel = Object.fromEntries(
+      [...document.querySelectorAll('.sel-cobro')].filter(s => s.value).map(s => [s.dataset.id, s.value]));
+    const r = aplicarSinCobro(datos.msi, datos.creditosTarjeta, sel, tarjeta?.ciclo, mes, datos.festivosMX);
     const est = Object.keys(sel).length
-      ? calcularEstimadoTarjeta(tarjeta, ctx.contado, r.msi, ctx.gastos, ctx.festivosMX, impacto.mes, ctx.pagosDiferidos, r.creditos)
+      ? calcularEstimadoTarjeta(tarjeta, datos.contado, r.msi, datos.gastos, datos.festivosMX, mes, datos.pagosDiferidos, r.creditos)
       : null;
     return { ...r, tarjeta: est ? { ...t, ...est } : t };
   };
-  const conSaldoAFavor = new Set(ctx.creditosTarjeta.map(c => c.compraId));
 
-  const monto = t.montoAPagar ?? t.estimadoTotal ?? 0;
-  const hayNoConf = [
-    t.fechaCorteConf == null && t.fechaCorte,
-    t.fechaPagoConf  == null && t.fechaPago,
-    t.montoAPagar == null,
-  ].some(Boolean);
-
-  openModal({
-    title: `Registrar pago — ${t.nombre}`,
-    body: `
-      <p class="mb-2">Monto a registrar: <strong id="pago-monto">${currency(monto)}</strong></p>
-      ${plazos.length ? `
-      <details class="mb-2">
+  return {
+    simular,
+    alCambiar: fn => document.querySelectorAll('.sel-cobro')
+      .forEach(s => s.addEventListener('change', () => fn(simular().tarjeta))),
+    guardar: sim => Promise.all([
+      ...sim.recorridas.map(m => update('msi', m.id, { mesesSinCobro: m.mesesSinCobro })),
+      ...sim.nuevosCreditos.map(c => create('creditosTarjeta', c)),
+    ]),
+    html: plazos.length ? `
+      <details class="my-2">
         <summary style="font-size:0.85rem;cursor:pointer">¿El banco no cobró alguna mensualidad?</summary>
         ${plazos.map(m => `
           <div class="d-flex align-items-center gap-2 mt-2" style="font-size:0.82rem">
@@ -779,7 +806,25 @@ function _showModalPagar(t, idx, impacto, ctx) {
               <option value="bonificada">Bonificada por el banco</option>
             </select>
           </div>`).join('')}
-      </details>` : ''}
+      </details>` : '',
+  };
+}
+
+function _showModalPagar(t, idx, impacto, ctx) {
+  const sinCobro = _seccionSinCobro(t, impacto.mes, ctx);
+
+  const monto = t.montoAPagar ?? t.estimadoTotal ?? 0;
+  const hayNoConf = [
+    t.fechaCorteConf == null && t.fechaCorte,
+    t.fechaPagoConf  == null && t.fechaPago,
+    t.montoAPagar == null,
+  ].some(Boolean);
+
+  openModal({
+    title: `Registrar pago — ${t.nombre}`,
+    body: `
+      <p class="mb-2">Monto a registrar: <strong id="pago-monto">${currency(monto)}</strong></p>
+      ${sinCobro.html}
       ${hayNoConf ? `<div class="alert alert-warning py-2 mb-2" style="font-size:0.8rem">
         <i class="bi bi-exclamation-triangle me-1"></i>
         Uno o más datos sin confirmar — se usarán los valores de referencia.
@@ -792,17 +837,13 @@ function _showModalPagar(t, idx, impacto, ctx) {
       <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancelar</button>
       <button type="button" class="btn btn-success btn-sm" id="btn-confirmar-pago">Confirmar pago</button>`,
   });
-  document.querySelectorAll('.sel-cobro').forEach(s => s.addEventListener('change', () => {
-    const sim = simular(elecciones()).tarjeta;
+  sinCobro.alCambiar(sim => {
     document.getElementById('pago-monto').textContent = currency(sim.montoAPagar ?? sim.estimadoTotal ?? 0);
-  }));
+  });
   document.getElementById('btn-confirmar-pago').addEventListener('click', async () => {
-    const sim = simular(elecciones());
+    const sim = sinCobro.simular();
     closeModal();
-    await Promise.all([
-      ...sim.recorridas.map(m => update('msi', m.id, { mesesSinCobro: m.mesesSinCobro })),
-      ...sim.nuevosCreditos.map(c => create('creditosTarjeta', c)),
-    ]);
+    await sinCobro.guardar(sim);
     await _registrarPago(sim.tarjeta, idx, impacto, { ...ctx, msi: sim.msi });
     toast('Pago registrado');
     await renderView(ctx.container, ctx.mes);

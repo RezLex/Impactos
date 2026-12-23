@@ -1,4 +1,4 @@
-const CACHE = 'impactos-v60';
+const CACHE = 'impactos-v61';
 
 const SHELL = [
   './',
