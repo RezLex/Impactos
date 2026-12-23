@@ -3,7 +3,7 @@
  * Sin framework: `node test/impacto-calc.test.mjs`.
  */
 import assert from 'node:assert/strict';
-import { getPlazosMes, getPagosDiferidosMes, getGastosFijosPendientes, getCreditosMes, calcularEstimadoTarjeta, getContadoMes } from '../js/utils/impacto-calc.js';
+import { getPlazosMes, getPagosDiferidosMes, getGastosFijosPendientes, getCreditosMes, calcularEstimadoTarjeta, getContadoMes, periodosPlazo, aplicarSinCobro } from '../js/utils/impacto-calc.js';
 
 let pasadas = 0;
 const test = (nombre, fn) => { fn(); pasadas++; console.log('ok  ' + nombre); };
@@ -54,6 +54,30 @@ test('getPlazosMes: liquidado manualmente excluye sin importar el mes', () => {
 test('getPlazosMes: otra tarjeta no entra aunque coincida la fecha', () => {
   const r = getPlazosMes([msi({ tarjetaId: 'otra' })], TARJETA_ID, CICLO, '2026-01', FESTIVOS);
   assert.equal(r.length, 0);
+});
+
+// ── Mensualidad que el banco no cobró ────────────────────────────────────────
+
+const MESES = ['2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06', '2026-07', '2026-08'];
+const mesesCon = m => MESES.filter(mes => getPlazosMes([m], TARJETA_ID, CICLO, mes, FESTIVOS).length);
+
+test('mesesSinCobro: la cuota omitida se recorre y el total de cuotas no cambia', () => {
+  assert.deepEqual(mesesCon(msi({ mesesSinCobro: ['2026-06'] })),
+    ['2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-07']);
+  assert.deepEqual(mesesCon(msi({ mesesSinCobro: ['2026-06', '2026-07'] })),
+    ['2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-08']);
+  assert.equal(periodosPlazo(CICLO, '2026-01-10', 6, FESTIVOS, ['2026-03']).length, 6);
+});
+
+test('aplicarSinCobro: recorrida o bonificada dejan de sumar en el mes', () => {
+  const tarjeta = { id: TARJETA_ID, ciclo: CICLO };
+  const total = (r, mes) => calcularEstimadoTarjeta(tarjeta, [], r.msi, [], FESTIVOS, mes, [], r.creditos).estimadoTotal;
+  const despues = aplicarSinCobro([msi()], [], { m1: 'despues' }, CICLO, '2026-06', FESTIVOS);
+  assert.equal(total(despues, '2026-06'), 0);
+  assert.equal(total(despues, '2026-07'), 100);
+  const bonif = aplicarSinCobro([msi()], [], { m1: 'bonificada' }, CICLO, '2026-06', FESTIVOS);
+  assert.equal(total(bonif, '2026-06'), 0);
+  assert.equal(total(bonif, '2026-07'), 0);
 });
 
 // ── fechaEfectiva: ubica el periodo en vez de fechaCompra cuando está presente ──

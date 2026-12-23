@@ -60,10 +60,10 @@ const _addTime = s => {
     ? `${s}T${String(n.getHours()).padStart(2,'0')}:${String(n.getMinutes()).padStart(2,'0')}:${String(n.getSeconds()).padStart(2,'0')}`
     : `${s}T12:00:00`;
 };
-import { currency, fmtDate, r2 } from '../utils/formatters.js';
+import { currency, fmtDate, r2, fmtMonth } from '../utils/formatters.js';
 import { toast, confirmDelete, openModal, closeModal } from '../utils/ui.js';
 import { calcularMes, toISODate, anteriorNomina, gastoFijoDisponible } from '../utils/ciclo.js';
-import { getGastosFijosPendientes, getContadoMes, getPlazosMes, getPagosDiferidosMes, calcularCicloParaMes } from '../utils/impacto-calc.js';
+import { getGastosFijosPendientes, getContadoMes, getPlazosMes, getPagosDiferidosMes, calcularCicloParaMes, periodosPlazo } from '../utils/impacto-calc.js';
 import { limitarDisponible } from '../utils/saldo.js';
 import { tarjetasSeleccionables, numerosSeleccionables, numeroPorDefecto } from '../utils/tarjetas.js';
 import { calcularDistribucion } from '../utils/bonificaciones.js';
@@ -904,6 +904,19 @@ async function renderView(container, initialTab = 'todas', query = null) {
           }
         }));
 
+      content.querySelectorAll('.btn-quitar-sin-cobro').forEach(btn =>
+        btn.addEventListener('click', async e => {
+          e.stopPropagation();
+          const m = msiItems.find(x => x.id === btn.dataset.id);
+          if (!m) return;
+          if (!confirm(`¿Regresar "${m.compra}" a su calendario original en ${fmtMonth(btn.dataset.mes)}?\n\nLos meses pagados no cambian.`)) return;
+          const mesesSinCobro = m.mesesSinCobro.filter(x => x !== btn.dataset.mes);
+          await update('msi', m.id, { mesesSinCobro });
+          m.mesesSinCobro = mesesSinCobro;
+          toast('Calendario restaurado');
+          renderPlazos(filtroMsi);
+        }));
+
       content.querySelectorAll('.btn-edit-msi').forEach(btn =>
         btn.addEventListener('click', e => {
           e.stopPropagation();
@@ -1204,15 +1217,14 @@ async function renderView(container, initialTab = 'todas', query = null) {
       if (!tc?.ciclo || !n) return { primer: null, proximo: null, ultimo: null };
       const planes = m.diferido
         ? (pagosMap[m.id] || []).map(p => ({ fecha: p.fecha, pagados: Number(p.mesesPagados) || 0 }))
-        : [{ fecha: m.fechaEfectiva || m.fechaCompra, pagados: Number(m.mesesPagados) || 0 }];
+        : [{ fecha: m.fechaEfectiva || m.fechaCompra, pagados: Number(m.mesesPagados) || 0, sinCobro: m.mesesSinCobro }];
       let primer = null, proximo = null, ultimo = null;
       for (const pl of planes) {
-        const { primerPago, ultimoPago, cicloYear, cicloMonth } = calcularPagos(tc.ciclo, pl.fecha, n, festivosMX);
+        const { primerPago, ultimoPago, periodos } = calcularPagos(tc.ciclo, pl.fecha, n, festivosMX, pl.sinCobro);
         if (primerPago && (!primer || primerPago < primer)) primer = primerPago;
         if (ultimoPago && (!ultimo || ultimoPago > ultimo)) ultimo = ultimoPago;
-        if (!m.liquidado && cicloYear != null && pl.pagados < n) {
-          const nx = new Date(cicloYear, cicloMonth + pl.pagados, 1);
-          const pp = calcularMes(tc.ciclo, nx.getFullYear(), nx.getMonth(), festivosMX);
+        if (!m.liquidado && pl.pagados < n) {
+          const pp = periodos[pl.pagados];
           if (pp?.fechaPago && (!proximo || pp.fechaPago < proximo)) proximo = pp.fechaPago;
         }
       }
@@ -2237,28 +2249,24 @@ function renderGroupContado({ inst, items }, idx, cardMap, festivosMX, collapsed
     </div>`;
 }
 
-function calcularPagos(ciclo, fechaCompra, mesesTotal, festivosMX) {
-  if (!ciclo || !fechaCompra || !mesesTotal) return { primerPago: null, ultimoPago: null };
+function calcularPagos(ciclo, fechaCompra, mesesTotal, festivosMX, mesesSinCobro = []) {
+  if (!ciclo || !fechaCompra || !mesesTotal) return { primerPago: null, ultimoPago: null, periodos: [] };
 
+  const periodos = periodosPlazo(ciclo, fechaCompra, mesesTotal, festivosMX, mesesSinCobro);
   const compra = new Date(String(fechaCompra).includes('T') ? fechaCompra : fechaCompra + 'T12:00:00');
   let year  = compra.getFullYear();
   let month = compra.getMonth();
-  let periodo = calcularMes(ciclo, year, month, festivosMX);
-
-  if (periodo.fechaCorte < compra) {
+  if (calcularMes(ciclo, year, month, festivosMX).fechaCorte < compra) {
     const next = new Date(year, month + 1, 1);
-    year   = next.getFullYear();
-    month  = next.getMonth();
-    periodo = calcularMes(ciclo, year, month, festivosMX);
+    year  = next.getFullYear();
+    month = next.getMonth();
   }
 
-  if (!periodo.fechaPago) return { primerPago: null, ultimoPago: null };
-
-  const primerPago  = periodo.fechaPago;
-  const lastDate    = new Date(year, month + (mesesTotal - 1), 1);
-  const lastPeriodo = calcularMes(ciclo, lastDate.getFullYear(), lastDate.getMonth(), festivosMX);
-
-  return { primerPago, ultimoPago: lastPeriodo.fechaPago, cicloYear: year, cicloMonth: month };
+  return {
+    primerPago: periodos[0]?.fechaPago || null,
+    ultimoPago: periodos.at(-1)?.fechaPago || null,
+    periodos, cicloYear: year, cicloMonth: month,
+  };
 }
 
 function renderGroupMsi({ inst, items }, idx, cardMap, festivosMX, filtro, collapsed = false, pagosMap = {}, expandedDiferidos = new Set(), creditosMap = {}) {
@@ -2315,8 +2323,8 @@ function renderGroupMsi({ inst, items }, idx, cardMap, festivosMX, filtro, colla
                   .sort((a, b) => (b.fechaCompra || '').localeCompare(a.fechaCompra || ''))
                   .flatMap(m => {
                     const tc = cardMap[m.tarjetaId];
-                    const { primerPago, ultimoPago, cicloYear, cicloMonth } = calcularPagos(
-                      tc?.ciclo, m.fechaEfectiva || m.fechaCompra, Number(m.mesesTotal) || 0, festivosMX
+                    const { primerPago, ultimoPago, periodos } = calcularPagos(
+                      tc?.ciclo, m.fechaEfectiva || m.fechaCompra, Number(m.mesesTotal) || 0, festivosMX, m.mesesSinCobro
                     );
                     const nomPrimero = primerPago ? anteriorNomina(primerPago, festivosMX) : null;
                     const nomUltimo  = ultimoPago  ? anteriorNomina(ultimoPago,  festivosMX) : null;
@@ -2513,9 +2521,8 @@ function renderGroupMsi({ inst, items }, idx, cardMap, festivosMX, filtro, colla
                       : nomUltimo ? _pagoMuted(nomUltimo, ultimoPago) : '—';
 
                     let proximoPagoCell = '—';
-                    if (!m.liquidado && primerPago && tc?.ciclo && cicloYear != null && Number(m.mesesPagados) < Number(m.mesesTotal)) {
-                      const nx = new Date(cicloYear, cicloMonth + (Number(m.mesesPagados) || 0), 1);
-                      const pp = calcularMes(tc.ciclo, nx.getFullYear(), nx.getMonth(), festivosMX);
+                    if (!m.liquidado && primerPago && Number(m.mesesPagados) < Number(m.mesesTotal)) {
+                      const pp = periodos[Number(m.mesesPagados) || 0];
                       if (pp?.fechaPago) {
                         const nomPx = anteriorNomina(pp.fechaPago, festivosMX);
                         proximoPagoCell = nomPx ? _pagoHighlight(nomPx, pp.fechaPago) : fmtDate(toISODate(pp.fechaPago));
@@ -2529,6 +2536,11 @@ function renderGroupMsi({ inst, items }, idx, cardMap, festivosMX, filtro, colla
                           ${m.enlaceCompra ? `<a href="${m.enlaceCompra}" target="_blank" rel="noopener" class="ms-1 text-muted" title="Abrir enlace"><i class="bi bi-box-arrow-up-right" style="font-size:0.72rem"></i></a>` : ''}
                           ${_creditoBadge(m.id, creditosMap)}
                         </div>
+                        ${(m.mesesSinCobro || []).map(mes => `
+                          <button type="button" class="btn btn-link btn-sm p-0 me-2 text-warning-emphasis btn-quitar-sin-cobro"
+                                  data-id="${m.id}" data-mes="${mes}" style="font-size:var(--fs-nano)"
+                                  title="El banco no cobró este mes y la cuota se recorrió. Toca para deshacer.">
+                            Sin cobro ${fmtMonth(mes)} <i class="bi bi-x-circle"></i></button>`).join('')}
                         <div class="progress mt-1" style="width:120px">
                           <div class="progress-bar ${done ? 'bg-success' : 'bg-primary'}" style="width:${pct}%"></div>
                         </div>

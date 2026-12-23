@@ -181,6 +181,61 @@ export function getPagosDiferidosMes(pagosDiferidos, tarjetaId, ciclo, mes, fest
   });
 }
 
+/**
+ * Calendario de cuotas de una compra a plazos: los `mesesTotal` periodos desde su
+ * primer corte, saltando los meses de `mesesSinCobro` ('YYYY-MM' de Impacto): el
+ * banco no cobró ahí la mensualidad, así que esa cuota y las siguientes se
+ * recorren un periodo.
+ * @returns {Array<{mes:string|null, fechaCorte:Date, fechaPago:Date}>}
+ */
+export function periodosPlazo(ciclo, fechaAncla, mesesTotal, festivosMX, mesesSinCobro = []) {
+  const pc    = _primerCiclo(ciclo, fechaAncla, festivosMX);
+  const total = Number(mesesTotal) || 0;
+  if (!pc) return [];
+  const omitidos = new Set(mesesSinCobro);
+  const periodos = [];
+  for (let i = 0; periodos.length < total && i < total + omitidos.size; i++) {
+    const nx  = new Date(pc.cicloYear, pc.cicloMonth + i, 1);
+    const p   = calcularMes(ciclo, nx.getFullYear(), nx.getMonth(), festivosMX);
+    const nom = p.fechaPago ? anteriorNomina(p.fechaPago, festivosMX) : null;
+    const mes = nom ? toISODate(nom).slice(0, 7) : null;
+    if (mes && omitidos.has(mes)) continue;
+    periodos.push({ mes, fechaCorte: p.fechaCorte, fechaPago: p.fechaPago });
+  }
+  return periodos;
+}
+
+/**
+ * Aplica, sin persistir, lo que el usuario indicó sobre las mensualidades de `mes`
+ * que el banco no cobró. `elecciones`: `{ [msiId]: 'despues' | 'bonificada' }`.
+ *  - 'despues': el mes entra en `mesesSinCobro` y la cuota se recorre.
+ *  - 'bonificada': la cuota cuenta como pagada y un saldo a favor por la
+ *    mensualidad, fechado un día antes del corte de `mes`, la descuenta del monto a pagar.
+ * @returns {{msi: object[], creditos: object[], recorridas: object[], nuevosCreditos: object[]}}
+ */
+export function aplicarSinCobro(msiItems, creditosTarjeta, elecciones, ciclo, mes, festivosMX) {
+  const corte = calcularCicloParaMes(ciclo, mes, festivosMX)?.fechaCorte;
+  // El corte es a medianoche: algo fechado ese mismo día ya cae en el periodo siguiente.
+  const fechaCredito = corte ? new Date(corte.getFullYear(), corte.getMonth(), corte.getDate() - 1) : null;
+  const recorridas = [], nuevosCreditos = [];
+  const msi = msiItems.map(m => {
+    if (elecciones[m.id] === 'despues') {
+      const nueva = { ...m, mesesSinCobro: [...new Set([...(m.mesesSinCobro || []), mes])] };
+      recorridas.push(nueva);
+      return nueva;
+    }
+    if (elecciones[m.id] === 'bonificada' && fechaCredito) {
+      nuevosCreditos.push({
+        tarjetaId: m.tarjetaId, compraId: m.id, compraColeccion: 'msi',
+        fecha: toISODate(fechaCredito), monto: Number(m.mensualidad) || 0,
+        origen: 'bonificacion', nota: 'Mensualidad que el banco no cobró',
+      });
+    }
+    return m;
+  });
+  return { msi, creditos: [...creditosTarjeta, ...nuevosCreditos], recorridas, nuevosCreditos };
+}
+
 /** A Plazos items for a tarjeta whose próximo pago anteriorNomina falls en mes.
  *  `fechaEfectiva`, si está, ubica el periodo (y de ahí el calendario de
  *  cuotas) en vez de `fechaCompra` — ver nota en getContadoMes. */
@@ -190,24 +245,13 @@ export function getPlazosMes(msiItems, tarjetaId, ciclo, mes, festivosMX) {
     if (m.tarjetaId !== tarjetaId || m.liquidado) return false;
     if (m.diferido && (Number(m.total) || 0) < 0.005) return false; // ya todo registrado en pagos
 
-    const pc = _primerCiclo(ciclo, m.fechaEfectiva || m.fechaCompra, festivosMX);
-    if (!pc) return false;
-
-    // Recorre las mesesTotal cuotas (índice 0..mesesTotal-1) buscando cuál cae
-    // en `mes`, en vez de asumir que la cuota vigente es siempre la número
-    // `mesesPagados`. Esa suposición se rompe apenas se registra un pago: el
-    // mismo `mes` que se está cerrando deja de encontrar su cuota porque
-    // `mesesPagados` ya avanzó, y un mes ya cerrado nunca vuelve a encontrar
-    // la suya porque `mesesPagados` sigue avanzando después. El resultado no
-    // debe depender de cuántas cuotas ya se pagaron — eso es un hecho fijo de
-    // la fecha de compra y el ciclo, no del estado actual del pago.
-    const mesesTotal = Number(m.mesesTotal) || 0;
-    for (let i = 0; i < mesesTotal; i++) {
-      const nx = new Date(pc.cicloYear, pc.cicloMonth + i, 1);
-      const p  = calcularMes(ciclo, nx.getFullYear(), nx.getMonth(), festivosMX);
-      if (_enMes(p.fechaPago, mes, festivosMX)) return true;
-    }
-    return false;
+    // Recorre las mesesTotal cuotas buscando cuál cae en `mes`, en vez de asumir
+    // que la vigente es la número `mesesPagados`. Esa suposición se rompe apenas
+    // se registra un pago: el mismo `mes` que se está cerrando deja de encontrar
+    // su cuota porque `mesesPagados` ya avanzó, y un mes ya cerrado nunca vuelve a
+    // encontrar la suya. El resultado no debe depender de cuántas ya se pagaron.
+    return periodosPlazo(ciclo, m.fechaEfectiva || m.fechaCompra, m.mesesTotal, festivosMX, m.mesesSinCobro)
+      .some(p => p.mes === mes);
   });
 }
 

@@ -52,7 +52,7 @@ IMPACTOS es una Single Page Application (SPA) que reemplaza un archivo Excel de 
 - Datos almacenados en Firebase Firestore (en la nube, accesibles desde cualquier dispositivo)
 - Sin build step — se sirve directamente como archivos estáticos desde GitHub Pages
 - Instalable como PWA (Progressive Web App) en Android, iOS y desktop; funciona offline con Service Worker
-- Versión de la app visible en el footer del sidebar (`v1.9.3-T41`)
+- Versión de la app visible en el footer del sidebar (`v1.9.3-T42`)
 - Tema claro/oscuro con tres estados (Sistema · Claro · Oscuro), conmutable desde el sidebar
 
 ---
@@ -367,6 +367,7 @@ Compras a plazos (meses sin intereses). Las fechas de primer y último pago **no
 | `mensualidad` | number | Monto mensual a pagar |
 | `mesesTotal` | number | Total de meses del plan |
 | `mesesPagados` | number | Meses ya pagados |
+| `mesesSinCobro` | string[]? | Meses de Impacto (`YYYY-MM`) en que el banco no cobró la mensualidad; la cuota y las siguientes se recorren (`periodosPlazo`) |
 | `restante` | number? | Monto pendiente; si no está en BD se calcula como `total - mensualidad × mesesPagados` |
 | `enlaceCompra` | string? | URL al comprobante o página de la compra |
 | `bonificacion` | object? | Bonificación/cashback esperado (misma estructura que `contado`) |
@@ -973,6 +974,7 @@ Rediseñado completo. Gestión del estado financiero mensual por tarjeta:
 - Tabla de tarjetas de crédito: Límite, Disponible, Corte, Pago (con badge 1Q/2Q)
 - **Disponible en tiempo real:** la columna Disponible y el total del métrico usan `calcularSaldo` (mismo cálculo que /tarjetas y /admin) — no el snapshot almacenado en el impacto. Si el campo fue confirmado manualmente (`saldoDispConf`), ese valor tiene precedencia sobre el calculado.
 - Datos confirmables individualmente por campo (✓ verde al confirmar)
+- **Mensualidad no cobrada:** el modal de pago permite marcar cada mensualidad directa del mes (no las diferidas) como *Se cobra después* (entra en `mesesSinCobro`, no avanza `mesesPagados`) o *Bonificada por el banco* (cuenta como pagada y crea un saldo a favor por la mensualidad, fechado un día antes del corte). El monto del modal se recalcula, salvo que ya esté confirmado a mano. Se deshace el recorrido desde la etiqueta "Sin cobro" en A Plazos; la bonificación, eliminando el saldo a favor.
 - **Registrar pago**: botón habilitado (`canPay`, `js/modules/impacto.js:460`) solo si la tarjeta no está ya `pagado` y además se cumple **al menos una** de: (a) ya pasó la fecha de corte efectiva (`fechaCorteConf ?? fechaCorte <= hoy`), o (b) el monto a pagar es `0`. Si no, el botón queda deshabilitado con tooltip "Espera al corte (fecha)". Al confirmar (`_registrarPago`, `js/modules/impacto.js:751`): marca `pagado: true` + `fechaPagado` y avanza `mesesPagados` (reduce `restante`) de las compras A Plazos cuyo próximo pago cae en ese mes
 - **Cerrar mes**: requiere todas las tarjetas pagadas; guarda snapshot + totales
 - Auto-creación del impacto al abrir el módulo si no existe para el mes actual
